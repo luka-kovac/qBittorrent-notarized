@@ -108,7 +108,7 @@ echo "Signing with identity: ${SIGN_IDENTITY}"
 if [[ -d "${appName}.app/Contents/PlugIns" ]]; then
   find "${appName}.app/Contents/PlugIns" \
     -type f \
-    \( -name "*.dylib" -o -perm +111 \) \
+    \( -name "*.dylib" -o -perm -0100 -o -perm -0010 -o -perm -0001 \) \
     -exec codesign \
       --force \
       --options runtime \
@@ -121,7 +121,7 @@ fi
 if [[ -d "${appName}.app/Contents/Frameworks" ]]; then
   find "${appName}.app/Contents/Frameworks" \
     -type f \
-    \( -name "*.dylib" -o -name "*.framework" -o -perm +111 \) \
+    \( -name "*.dylib" -o -name "*.framework" -o -perm -0100 -o -perm -0010 -o -perm -0001 \) \
     -exec codesign \
       --force \
       --options runtime \

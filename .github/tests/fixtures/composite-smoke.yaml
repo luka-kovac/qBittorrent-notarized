@@ -47,6 +47,11 @@ jobs:
           test ! -e "$QBT_PREFIX"
           mkdir "$QBT_PREFIX"
           appName="example"
+          # Linux fixture only. Require verification of the freshly signed dummy app.
+          rm -f "$RUNNER_TEMP/notarization-smoke-passed" "$RUNNER_TEMP/bundle-check-passed"
+          codesign() {
+            [[ "$*" == "--verify example.app" && -f "$RUNNER_TEMP/notarization-smoke-passed" ]]
+          }
           # code signing
           codesign --force --sign - "$appName.app"
           codesign --verify "$appName.app"

@@ -60,11 +60,14 @@ echo "=== AVAILABLE SIGNING IDENTITIES IN CI RUNNER ==="
 security find-identity -v -p codesigning "${KEYCHAIN_PATH}"
 echo "================================================"
 
-# Remove optional SQL plugins that can fail Apple's bundle-layout
-# validation after deployment.
+# Remove the SQL plugins that depend on libraries outside the bundle.
+# qBittorrent stores data through the SQLite plugin, so it must be kept.
 if [[ -d "${appName}.app/Contents/PlugIns/sqldrivers" ]]; then
-  echo "Removing optional SQL plugins..."
-  rm -rf "${appName}.app/Contents/PlugIns/sqldrivers"
+  echo "Removing unused SQL plugins..."
+  find "${appName}.app/Contents/PlugIns/sqldrivers" \
+    -type f \
+    ! -name "libqsqlite.dylib" \
+    -delete
 fi
 
 # Repair framework symlinks that macdeployqt can leave incomplete.

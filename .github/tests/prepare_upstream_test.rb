@@ -148,6 +148,11 @@ class PrepareUpstreamTest < Minitest::Test
         bin = File.join(dir, "bin")
         FileUtils.mkdir_p(bin)
         FileUtils.mkdir_p(File.join(dir, "qbittorrent.app", "Contents", "MacOS"))
+        sql_drivers = File.join(dir, "qbittorrent.app", "Contents", "PlugIns", "sqldrivers")
+        FileUtils.mkdir_p(sql_drivers)
+        %w[libqsqlite libqsqlmimer libqsqlodbc libqsqlpsql].each do |driver|
+          FileUtils.touch(File.join(sql_drivers, "#{driver}.dylib"))
+        end
         %w[xattr].each do |tool|
           path = File.join(bin, tool)
           File.write(path, "#!/usr/bin/env bash\nexit 0\n")
@@ -170,6 +175,7 @@ class PrepareUpstreamTest < Minitest::Test
           #!/usr/bin/env bash
           # Model codesign's search-list requirement, beyond successful import.
           test -f "$RUNNER_TEMP/keychain-searchable"
+          echo "${@: -1}" >> "$RUNNER_TEMP/codesign-targets"
         BASH
         File.write(File.join(bin, "ditto"), "#!/usr/bin/env bash\ntouch \"${@: -1}\"\n")
         File.write(File.join(bin, "xcrun"), <<~'BASH')
@@ -189,6 +195,9 @@ class PrepareUpstreamTest < Minitest::Test
         script = File.expand_path("../scripts/notarize.sh", __dir__)
         stdout, stderr, status = Open3.capture3(env, "bash", script, "qbittorrent.app", chdir: dir)
         assert_equal(reject_submission ? 42 : 0, status.exitstatus, "#{stdout}\n#{stderr}")
+        # qBittorrent needs the SQLite driver, and Apple rejects unsigned code.
+        assert_equal ["libqsqlite.dylib"], Dir.glob("*", base: sql_drivers)
+        assert_includes File.read(File.join(dir, "codesign-targets")), "sqldrivers/libqsqlite.dylib\n"
         calls = File.read(File.join(dir, "apple-calls"))
         if reject_submission
           refute_includes calls, "stapler staple"

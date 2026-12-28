@@ -15,12 +15,12 @@ jobs:
     # Never restart a cancelled workflow or a build from another repository.
     if: >-
       github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.run_attempt < 4 &&
+      github.event.workflow_run.run_attempt < 9 &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.path == '.github/workflows/build_notarized_release.yaml' &&
       (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 70
     steps:
       - name: Retry failed builds and their dependent jobs
         env:
@@ -40,9 +40,10 @@ jobs:
             exit 0
           fi
 
-          # Back off for 1, 2 and 4 minutes. Check for a manual retry or
+          # Back off exponentially, capped at one hour. Check for a manual retry or
           # newer release run before requesting another attempt.
-          sleep "$((60 << (ATTEMPT - 1)))"
+          delay=$((60 << (ATTEMPT - 1)))
+          sleep "$((delay < 3600 ? delay : 3600))"
           latest=$(gh api "$api/workflows/build_notarized_release.yaml/runs?branch=master&per_page=1")
           if ! jq -e --argjson id "$RUN_ID" --argjson attempt "$ATTEMPT" '
             .workflow_runs[0] | .id == $id and .run_attempt == $attempt and
@@ -51,5 +52,5 @@ jobs:
             exit 0
           fi
 
-          echo "Requesting attempt $((ATTEMPT + 1)) of 4 for run $RUN_ID."
+          echo "Requesting attempt $((ATTEMPT + 1)) of 9 for run $RUN_ID."
           gh api --method POST "$run/rerun-failed-jobs"

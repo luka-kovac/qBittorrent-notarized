@@ -68,16 +68,18 @@ module UpstreamBuild
     packaging_steps = steps.select { |step| step.fetch("run", "").include?("# code signing") }
     raise "Expected one upstream code-signing block" unless packaging_steps.length == 1
     packaging = packaging_steps.first
-    signing_block = /^([ \t]*)# code signing\n.*?^\1# create \.dmg\n/m
-    unless packaging.fetch("run").scan(signing_block).length == 1 &&
-           packaging.fetch("run").include?("codesign --force --sign -")
+    # Replace only ad hoc signing, preserving any upstream checks, bundle
+    # preparation or repairs around the command, including codesign --verify.
+    signing_command = /^([ \t]*)codesign --force --sign -(?=[ \t]|$)(?:[^\n]*\\\n)*[^\n]*$/
+    unless packaging.fetch("run").scan(signing_command).length == 1 &&
+           packaging.fetch("run").match?(/^ *# code signing\n.*?^ *codesign --force --sign - .*?^ *# create \.dmg$/m) &&
+           !packaging.key?("if") && !packaging["continue-on-error"]
       raise "Upstream packaging layout changed; cannot safely insert notarization"
     end
-    packaging["run"] = packaging.fetch("run").sub(signing_block) do
+    packaging["run"] = packaging.fetch("run").sub(signing_command) do
       indent = Regexp.last_match(1)
-      "#{indent}# Developer ID signing and notarization, before upstream creates the DMG.\n" \
-        "#{indent}bash \"${GITHUB_ACTION_PATH}/notarize.sh\" \"${appName}.app\"\n" \
-        "#{indent}# create .dmg\n"
+      "#{indent}bash \"${GITHUB_ACTION_PATH}/notarize.sh\" \"${appName}.app\" || exit 1\n" \
+        "#{indent}touch \"${RUNNER_TEMP}/qbt-notarized\""
     end
     packaging["env"] ||= {}
     SECRET_NAMES.each do |name|
@@ -131,32 +133,6 @@ module UpstreamBuild
       "inputs" => inputs,
       "runs" => { "using" => "composite", "steps" => steps }
     }
-    outputs = {
-      "matrix" => matrix,
-      "runner" => runner,
-      "fail_fast" => strategy.fetch("fail-fast", true),
-      # Limit demand for hosted Macs, respecting any stricter upstream limit.
-      "max_parallel" => [strategy.fetch("max-parallel", 2), 2].min,
-      "timeout" => job.fetch("timeout-minutes", 360)
-    }
-    [action, outputs]
-  end
-end
-
-if $PROGRAM_NAME == __FILE__
-  workflow_path, action_dir = ARGV
-  abort "Usage: prepare_upstream.rb WORKFLOW ACTION_DIR" unless workflow_path && action_dir
-  begin
-    workflow = YAML.safe_load(File.read(workflow_path), aliases: false)
-    action, outputs = UpstreamBuild.prepare(workflow)
-    FileUtils.mkdir_p(action_dir)
-    File.write(File.join(action_dir, "action.yml"), YAML.dump(action))
-    File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |output|
-      outputs.each { |key, value| output.puts("#{key}=#{JSON.generate(value)}") }
-    end
-    puts "Using the upstream macOS workflow from #{ENV.fetch('UPSTREAM_TAG', workflow_path)}"
-    puts "Upstream matrix: #{JSON.generate(outputs.fetch('matrix'))}"
-  rescue KeyError, RuntimeError => error
-    abort "Cannot adapt upstream macOS workflow: #{error.message}"
+    [action, { "matrix" => matrix, "runner" => runner }]
   end
 end

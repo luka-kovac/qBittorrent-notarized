@@ -135,7 +135,8 @@ module UpstreamBuild
       "matrix" => matrix,
       "runner" => runner,
       "fail_fast" => strategy.fetch("fail-fast", true),
-      "max_parallel" => strategy.fetch("max-parallel", 256),
+      # Limit demand for hosted Macs, respecting any stricter upstream limit.
+      "max_parallel" => [strategy.fetch("max-parallel", 2), 2].min,
       "timeout" => job.fetch("timeout-minutes", 360)
     }
     [action, outputs]

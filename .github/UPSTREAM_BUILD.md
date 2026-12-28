@@ -22,6 +22,15 @@ Release discovery, duplicate-release checks, naming, and publishing stay in the
 wrapper. All matrix builds must succeed before publication. The existing seven
 Apple signing/notarization secrets are used; no new secrets are required.
 
+At most two macOS variants run concurrently, or fewer if upstream sets a
+lower limit. The generated build action is retained for seven days.
+On a failed master release with incomplete builds, the retry workflow asks
+GitHub to rerun failed jobs and their dependants within the original run.
+This preserves successful variants and their artifacts. It allows up to
+three retries with delays of one, two and four minutes. A cancelled run,
+a newer master release run, or a failure confined to discovery or publishing
+does not trigger a retry. A fresh daily run starts a new matrix.
+
 Public release titles use `qBittorrent vVERSION (Notarized)`. DMGs follow upstream's
 short names with an explicit notarization label: `qbittorrent-VERSION_notarized.dmg`
 for libtorrent 1.2, `_lt20_notarized.dmg` for 2.0, and `_lt21_notarized.dmg` for 2.1.

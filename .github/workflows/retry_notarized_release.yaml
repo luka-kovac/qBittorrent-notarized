@@ -1,0 +1,55 @@
+name: Retry incomplete macOS builds
+
+on:
+  workflow_run:
+    workflows: ["Build notarized qBittorrent macOS release"]
+    branches: [master]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    # Runner acquisition failures cancel individual jobs but fail the run.
+    # Never restart a cancelled workflow or a build from another repository.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 4 &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/build_notarized_release.yaml' &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retry failed builds and their dependent jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run="$api/runs/$RUN_ID"
+          # Do not retry discovery or publishing failures on their own.
+          jobs=$(gh api "$run/jobs?per_page=100")
+          if ! jq -e 'any(.jobs[]; (.name | startswith("Build (")) and
+              (.conclusion == "cancelled" or .conclusion == "failure" or .conclusion == "timed_out"))' <<< "$jobs" >/dev/null; then
+            echo "No incomplete macOS builds."
+            exit 0
+          fi
+
+          # Back off for 1, 2 and 4 minutes. Check for a manual retry or
+          # newer release run before requesting another attempt.
+          sleep "$((60 << (ATTEMPT - 1)))"
+          latest=$(gh api "$api/workflows/build_notarized_release.yaml/runs?branch=master&per_page=1")
+          if ! jq -e --argjson id "$RUN_ID" --argjson attempt "$ATTEMPT" '
+            .workflow_runs[0] | .id == $id and .run_attempt == $attempt and
+            .status == "completed" and .conclusion == "failure"' <<< "$latest" >/dev/null; then
+            echo "Release run was superseded or retried."
+            exit 0
+          fi
+
+          echo "Requesting attempt $((ATTEMPT + 1)) of 4 for run $RUN_ID."
+          gh api --method POST "$run/rerun-failed-jobs"

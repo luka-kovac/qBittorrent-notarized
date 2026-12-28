@@ -61,6 +61,17 @@ class PrepareUpstreamTest < Minitest::Test
     assert_includes generated.find { |step| step.fetch("name") == "New upstream check" }.fetch("run"), "fromJSON(inputs.matrix).extra_flag"
   end
 
+  def test_hosted_mac_limit_preserves_stricter_upstream_limits
+    source = workflow
+    strategy = source.fetch("jobs").fetch("ci").fetch("strategy")
+    strategy.delete("max-parallel")
+    assert_equal 2, UpstreamBuild.prepare(source).last.fetch("max_parallel")
+    strategy["max-parallel"] = 6
+    assert_equal 2, UpstreamBuild.prepare(source).last.fetch("max_parallel")
+    strategy["max-parallel"] = 1
+    assert_equal 1, UpstreamBuild.prepare(source).last.fetch("max_parallel")
+  end
+
   def test_current_upstream_openssl_fix_is_inherited_verbatim
     source = workflow
     action, = UpstreamBuild.prepare(source)

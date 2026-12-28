@@ -1,60 +1,51 @@
-# Building upstream releases on one Mac
+# Following upstream macOS builds
 
-The scheduled workflow resolves the latest stable qBittorrent tag. A manual
-run can select another stable tag. Both the checkout and the macOS workflow
-(.github/workflows/ci_macos.yaml) use the same resolved upstream commit.
+The scheduled release workflow resolves the latest stable qBittorrent tag and
+reads `.github/workflows/ci_macos.yaml` **from that same tag**. It turns upstream's
+`ci` job into a temporary composite action for that run. No generated workflow
+is committed and no separate workflow-writing token is needed.
 
-## What follows upstream
+The complete upstream matrix (including include/exclude), runner, environment,
+dependency actions, build commands, tests, deployment, DMG packaging, and artifact
+upload are inherited. This includes upstream's OpenSSL 3 selection for 5.3.0.
+Dependency and compiler settings are not maintained in this fork.
 
-On Linux, prepare_upstream.rb adapts the upstream ci job and serial_build.rb
-expands its matrix, applying exclusions before inclusions. The generator emits
-one composite action that calls the adapted build once per variant, on a
-single hosted Mac using the upstream runner label. No release versions or
-variant counts are pinned. The source version is checked before compilation.
+The wrapper checks out the exact upstream source tag and verifies its version.
+The adapter replaces only the ad hoc signing block between `# code signing` and
+`# create .dmg` with `.github/scripts/notarize.sh`. That script imports the existing
+Apple certificate, performs Developer ID signing, submits the app to Apple, and
+staples the ticket before upstream's original DMG creation and artifact upload.
+The existing signing-time framework repairs are retained. Credentials are exposed
+only to the packaging step and the temporary keychain is deleted afterward.
 
-The generator keeps upstream dependency choices, setup actions, build commands,
-tests, deployment, packaging and upload action versions. It replaces the ad hoc
-codesign command with notarize.sh and retains the surrounding bundle checks.
-Only the packaging step gets Apple credentials in its environment. The script
-signs, notarizes, staples and validates the app before upstream creates the DMG.
+Release discovery, duplicate-release checks, naming, and publishing stay in the
+wrapper. All matrix builds must succeed before publication. The existing seven
+Apple signing/notarization secrets are used; no new secrets are required.
 
-The release wrapper owns checkout, serial scheduling, the six-hour job budget,
-isolated install paths, signing and checkpoint names. Between variants it
-resets the disposable checkout, Boost, libtorrent and a private CMake prefix.
-Matching Qt and compiler-cache setups can be shared. Every variant gets
-a clean build directory. Its upload requires successful notarization and
-a nonempty DMG with the expected GUI or nox name.
+At most two macOS variants run concurrently, or fewer if upstream sets a
+lower limit. The generated build action is retained for seven days.
+On a failed master release with incomplete builds, the retry workflow asks
+GitHub to rerun failed jobs and their dependants within the original run.
+This preserves successful variants and their artifacts. It allows up to
+three retries with delays of one, two and four minutes. A cancelled run,
+a newer master release run, or a failure confined to discovery or publishing
+does not trigger a retry. A fresh daily run starts a new matrix.
 
-## Recovery and publication
+Public release titles use `qBittorrent vVERSION (Notarized)`. DMGs follow upstream's
+short names with an explicit notarization label: `qbittorrent-VERSION_notarized.dmg`
+for libtorrent 1.2, `_lt20_notarized.dmg` for 2.0, and `_lt21_notarized.dmg` for 2.1.
+Headless builds use the `qbittorrent-nox` prefix. Extra Qt or libtorrent patch
+variants receive a version suffix so assets cannot overwrite one another.
+Only the published filenames change; upstream's build and packaging stay intact.
 
-An incomplete Mac job can be retried eight times, waiting 1, 2, 4, 8, 16, 32,
-60 and 60 minutes. Explicit workflow cancellations, newer runs and failures
-confined to discovery or publication do not trigger automatic retries.
-The generated actions are retained for seven days.
+Normal upstream version, dependency, action, build-flag, test, and packaging-command
+changes are picked up on the next release automatically. If upstream fundamentally
+restructures the job, changes checkout requirements, or removes the signing/DMG
+boundaries, the adapter fails explicitly rather than dropping unknown behavior or
+publishing an unnotarized build. Such structural changes can still need maintenance.
 
-Each variant uploads a separate checkpoint. A retry can reuse that run's
-completed uploads. Daily runs can also resume from the most recent 30 matching
-master runs of the release workflow. Cross-run reuse requires the same repo,
-release-tooling commit, upstream tag, source commit and full matrix row.
-Forced rebuilds only resume within their own run. Pull requests cannot supply
-release checkpoints. An interrupted variant restarts from its beginning.
-
-The Linux publish job requires every planned variant. It verifies the GitHub
-archive digest and the single expected DMG in each archive before preparing
-public filenames. The usual names are qbittorrent-VERSION_notarized.dmg,
-_lt20_notarized.dmg and _lt21_notarized.dmg, with a qbittorrent-nox prefix
-for headless builds. Additional Qt versions, patch variants and otherwise
-ambiguous matrix entries get distinguishing suffixes.
-
-## Compatibility and validation
-
-Structural upstream changes such as a different job or matrix schema,
-a dynamic runner expression, new checkout requirements or a redesign of
-signing and packaging may require an adapter update. The workflow stops on
-unsupported layouts to avoid publishing an incomplete or unsigned release.
-
-Run the tests with ruby .github/tests/prepare_upstream_test.rb,
-python3 .github/tests/prepare_release_assets_test.py and
-python3 .github/tests/checkpoints_test.py. GitHub validation also exercises
-two sequential dummy builds and verifies both uploads without Apple secrets.
-Fixtures are test inputs only. Production always reads the selected release.
+`ruby .github/tests/prepare_upstream_test.rb` checks real upstream 5.2.0 and 5.3.0
+workflow snapshots and simulated future changes. The snapshots are regression
+fixtures only; releases always fetch the live workflow at their selected tag.
+The validation workflow runs these checks on pull requests without Apple secrets.
+A full signed release must still be validated on GitHub's macOS runners.

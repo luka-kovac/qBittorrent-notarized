@@ -39,9 +39,11 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       local_tag: ${{ steps.resolve.outputs.local_tag }}
       should_build: ${{ steps.check.outputs.should_build }}
-      source: ${{ steps.resolve.outputs.source }}
-      plan: ${{ steps.upstream_matrix.outputs.plan }}
+      matrix: ${{ steps.upstream_matrix.outputs.matrix }}
       runner: ${{ steps.upstream_matrix.outputs.runner }}
+      fail_fast: ${{ steps.upstream_matrix.outputs.fail_fast }}
+      max_parallel: ${{ steps.upstream_matrix.outputs.max_parallel }}
+      timeout: ${{ steps.upstream_matrix.outputs.timeout }}
 
     steps:
       - name: Resolve and validate upstream release
@@ -71,10 +73,10 @@ jobs:
           VERSION="${BASH_REMATCH[1]}"
           LOCAL_TAG="notarized-${TAG}"
 
-          # Resolve once so the workflow and source cannot drift between requests.
-          SOURCE="$(gh api "repos/qbittorrent/qBittorrent/commits/${TAG}" --jq .sha)"
-          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]
-          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+          # Confirm that this exact tag exists in the upstream repository.
+          gh api \
+            "repos/qbittorrent/qBittorrent/git/ref/tags/${TAG}" \
+            --silent
 
           echo "Upstream tag: ${TAG}"
           echo "Upstream version: ${VERSION}"
@@ -130,21 +132,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           UPSTREAM_TAG: ${{ steps.resolve.outputs.tag }}
-          SOURCE_SHA: ${{ steps.resolve.outputs.source }}
           UPSTREAM_WORKFLOW: ${{ runner.temp }}/upstream-ci-macos.yaml
           ACTION_DIR: ${{ runner.temp }}/upstream-build
         shell: bash
         run: |
           set -euo pipefail
           gh api \
-            "repos/qbittorrent/qBittorrent/contents/.github/workflows/ci_macos.yaml?ref=${SOURCE_SHA}" \
+            "repos/qbittorrent/qBittorrent/contents/.github/workflows/ci_macos.yaml?ref=${UPSTREAM_TAG}" \
             --jq '.content' |
             base64 --decode > "${UPSTREAM_WORKFLOW}"
 
-          ruby release-tools/.github/scripts/serial_build.rb \
+          ruby release-tools/.github/scripts/prepare_upstream.rb \
             "${UPSTREAM_WORKFLOW}" "${ACTION_DIR}"
-          cp release-tools/.github/scripts/notarize.sh "${ACTION_DIR}/variant/notarize.sh"
-          cp release-tools/.github/scripts/checkpoints.py "${ACTION_DIR}/"
+          cp release-tools/.github/scripts/notarize.sh "${ACTION_DIR}/notarize.sh"
 
       - name: Share the upstream build action
         if: steps.check.outputs.should_build == 'true'
@@ -156,21 +156,30 @@ jobs:
           retention-days: 7
 
   build:
-    name: Build (sequential macOS variants)
+    name: >-
+      Build (${{ matrix.qbt_gui }},
+      libtorrent ${{ matrix.libtorrent.version }},
+      Qt ${{ matrix.qt_version }})
     needs: resolve_upstream
     if: needs.resolve_upstream.outputs.should_build == 'true'
     runs-on: ${{ fromJSON(needs.resolve_upstream.outputs.runner) }}
-    timeout-minutes: 360
+    timeout-minutes: ${{ fromJSON(needs.resolve_upstream.outputs.timeout) }}
+
     permissions:
       actions: write
       contents: read
+
+    strategy:
+      fail-fast: ${{ fromJSON(needs.resolve_upstream.outputs.fail_fast) }}
+      max-parallel: ${{ fromJSON(needs.resolve_upstream.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.resolve_upstream.outputs.matrix) }}
 
     steps:
       - name: Checkout exact upstream qBittorrent release
         uses: actions/checkout@v7
         with:
           repository: qbittorrent/qBittorrent
-          ref: ${{ needs.resolve_upstream.outputs.source }}
+          ref: ${{ needs.resolve_upstream.outputs.tag }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -214,18 +223,10 @@ jobs:
           name: upstream-build-action
           path: .notarized-release/upstream-build
 
-      - name: Locate completed variants for this release and tooling revision
-        id: resume
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLAN: ${{ needs.resolve_upstream.outputs.plan }}
-          FORCE_REBUILD: ${{ inputs.force_rebuild }}
-        run: python3 .notarized-release/upstream-build/checkpoints.py resume
-
       - name: Run upstream build with Developer ID signing and notarization
         uses: ./.notarized-release/upstream-build
         with:
-          completed: ${{ steps.resume.outputs.completed }}
+          matrix: ${{ toJSON(matrix) }}
           build_certificate_base64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
           p12_password: ${{ secrets.P12_PASSWORD }}
           keychain_password: ${{ secrets.KEYCHAIN_PASSWORD }}
@@ -255,12 +256,12 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts
 
-      - name: Require the complete upstream matrix and verify archive digests
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLAN: ${{ needs.resolve_upstream.outputs.plan }}
-          FORCE_REBUILD: ${{ inputs.force_rebuild }}
-        run: python3 .github/scripts/checkpoints.py collect
+      - name: Download all macOS build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: qBittorrent-CI_macOS_*
+          path: release-assets
+          merge-multiple: false
 
       - name: Prepare upstream-style notarized release names
         env:

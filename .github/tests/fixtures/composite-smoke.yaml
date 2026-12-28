@@ -37,5 +37,9 @@ jobs:
           appName="example"
           # code signing
           codesign --force --sign - "$appName.app"
-          # create .dmg
+          codesign --verify "$appName.app"
+          # verify that bundle checks run after notarization
           test -f "$RUNNER_TEMP/notarization-smoke-passed"
+          touch "$RUNNER_TEMP/bundle-check-passed"
+          # create .dmg
+          test -f "$RUNNER_TEMP/bundle-check-passed"

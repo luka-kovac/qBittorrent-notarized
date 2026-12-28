@@ -11,10 +11,12 @@ upload are inherited. This includes upstream's OpenSSL 3 selection for 5.3.0.
 Dependency and compiler settings are not maintained in this fork.
 
 The wrapper checks out the exact upstream source tag and verifies its version.
-The adapter replaces only the ad hoc signing block between `# code signing` and
-`# create .dmg` with `.github/scripts/notarize.sh`. That script imports the existing
+The adapter replaces only the ad hoc signing block, from `# code signing` through
+`codesign --verify`, with `.github/scripts/notarize.sh`. That script imports the existing
 Apple certificate, performs Developer ID signing, submits the app to Apple, and
 staples the ticket before upstream's original DMG creation and artifact upload.
+Bundle checks that upstream runs between `codesign --verify` and `# create .dmg`,
+such as a deployment target check, are kept and run against the notarized app.
 The existing signing-time framework repairs are retained. Credentials are exposed
 only to the packaging step and the temporary keychain is deleted afterward.
 

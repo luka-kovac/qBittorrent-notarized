@@ -117,6 +117,42 @@ class PrepareUpstreamTest < Minitest::Test
     assert_includes error.message, "packaging layout changed"
   end
 
+  def workflow_with_step_after_signature_check(command)
+    source = workflow
+    packaging = source.dig("jobs", "ci", "steps").find { |step| step["name"] == "Prepare build artifacts" }
+    packaging["run"].sub!("# create .dmg\n", "#{command}\n# create .dmg\n")
+    source
+  end
+
+  def test_upstream_bundle_checks_run_between_notarization_and_dmg_creation
+    bundle_check = "# verify the deployment target\nif ! check_bundle \"$appName.app\"; then\n  exit 1\nfi"
+    action, = UpstreamBuild.prepare(workflow_with_step_after_signature_check(bundle_check))
+    packaging = action.dig("runs", "steps").find { |step| step["name"] == "Prepare build artifacts" }
+    assert_includes packaging.fetch("run"), <<~'BASH'
+      bash "${GITHUB_ACTION_PATH}/notarize.sh" "${appName}.app"
+      # verify the deployment target
+      if ! check_bundle "$appName.app"; then
+        exit 1
+      fi
+      # create .dmg
+    BASH
+    refute_includes packaging.fetch("run"), "codesign"
+  end
+
+  def test_signing_after_the_signature_check_is_rejected
+    source = workflow_with_step_after_signature_check('codesign --force --sign - "$appName.app"')
+    error = assert_raises(RuntimeError) { UpstreamBuild.prepare(source) }
+    assert_includes error.message, "codesign after verifying the signature"
+  end
+
+  def test_missing_signature_check_is_rejected
+    source = workflow
+    packaging = source.dig("jobs", "ci", "steps").find { |step| step["name"] == "Prepare build artifacts" }
+    packaging["run"].sub!(/^codesign --verify .*\n/, "")
+    error = assert_raises(RuntimeError) { UpstreamBuild.prepare(source) }
+    assert_includes error.message, "packaging layout changed"
+  end
+
   def test_unknown_job_and_step_features_are_not_silently_dropped
     source = workflow
     source.dig("jobs", "ci")["container"] = "example/image"

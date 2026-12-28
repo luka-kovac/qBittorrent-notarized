@@ -68,15 +68,21 @@ module UpstreamBuild
     packaging_steps = steps.select { |step| step.fetch("run", "").include?("# code signing") }
     raise "Expected one upstream code-signing block" unless packaging_steps.length == 1
     packaging = packaging_steps.first
-    signing_block = /^([ \t]*)# code signing\n.*?^\1# create \.dmg\n/m
+    signing_block = /^([ \t]*)# code signing\n.*?^\1codesign --verify [^\n]*\n(.*?)^\1# create \.dmg\n/m
     unless packaging.fetch("run").scan(signing_block).length == 1 &&
            packaging.fetch("run").include?("codesign --force --sign -")
       raise "Upstream packaging layout changed; cannot safely insert notarization"
     end
     packaging["run"] = packaging.fetch("run").sub(signing_block) do
       indent = Regexp.last_match(1)
+      # Upstream's own checks of the finished bundle also apply to the notarized app.
+      bundle_checks = Regexp.last_match(2)
+      # Signing again after notarization would invalidate the stapled ticket.
+      raise "Upstream runs codesign after verifying the signature; update the signing adapter" if bundle_checks.include?("codesign")
+
       "#{indent}# Developer ID signing and notarization, before upstream creates the DMG.\n" \
         "#{indent}bash \"${GITHUB_ACTION_PATH}/notarize.sh\" \"${appName}.app\"\n" \
+        "#{bundle_checks}" \
         "#{indent}# create .dmg\n"
     end
     packaging["env"] ||= {}

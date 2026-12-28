@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   validate:
@@ -32,9 +33,15 @@ jobs:
         run: bash -n .github/scripts/notarize.sh
       - name: Test public release filenames
         run: python3 .github/tests/prepare_release_assets_test.py
+      - name: Test checkpoint selection and verification
+        run: python3 .github/tests/checkpoints_test.py
       - name: Prepare composite integration test
+        id: smoke
+        env:
+          UPSTREAM_TAG: smoke
+          SOURCE_SHA: ${{ github.sha }}
         run: |
-          ruby .github/scripts/prepare_upstream.rb \
+          ruby .github/scripts/serial_build.rb \
             .github/tests/fixtures/composite-smoke.yaml \
             .notarized-release/upstream-build
           cat > .notarized-release/upstream-build/notarize.sh <<'BASH'
@@ -48,7 +55,6 @@ jobs:
       - name: Run generated composite without real credentials
         uses: ./.notarized-release/upstream-build
         with:
-          matrix: '{"libtorrent":{"version":"test"},"qbt_gui":"GUI=ON","qt_version":"test","ruby_version":"3.3"}'
           build_certificate_base64: dummy-certificate
           p12_password: dummy-password
           keychain_password: dummy-keychain
@@ -56,3 +62,12 @@ jobs:
           app_specific_password: dummy-password
           team_id: dummy-team
           developer_name: dummy-name
+      - name: Verify both sequential checkpoints
+        env:
+          PLAN: ${{ steps.smoke.outputs.plan }}
+          GH_TOKEN: ${{ github.token }}
+          FORCE_REBUILD: "true"
+        run: |
+          python3 .github/scripts/checkpoints.py collect
+          grep -x GUI=ON release-assets/*/qbittorrent.dmg
+          grep -x GUI=OFF release-assets/*/qbittorrent-nox.dmg

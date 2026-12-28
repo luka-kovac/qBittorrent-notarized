@@ -3,7 +3,7 @@
 require "minitest/autorun"
 require "open3"
 require "tmpdir"
-require_relative "../scripts/prepare_upstream"
+require_relative "../scripts/serial_build"
 
 class PrepareUpstreamTest < Minitest::Test
   def workflow(tag = "release-5.3.0")
@@ -26,7 +26,7 @@ class PrepareUpstreamTest < Minitest::Test
           before, after = expected.fetch("run").split(/# code signing\n.*?# create \.dmg\n/m)
           assert adapted.fetch("run").start_with?(before)
           assert adapted.fetch("run").end_with?(after)
-          assert_includes adapted.fetch("run"), 'bash "${GITHUB_ACTION_PATH}/notarize.sh" "${appName}.app"'
+          assert_includes adapted.fetch("run"), 'bash "${GITHUB_ACTION_PATH}/../notarize.sh" "${appName}.app"'
           refute_includes adapted.fetch("run"), "codesign --force --sign -"
         else
           # Everything except the explicit composite shell stays identical.
@@ -54,22 +54,9 @@ class PrepareUpstreamTest < Minitest::Test
     action, outputs = UpstreamBuild.prepare(source)
     assert_equal job.fetch("strategy").fetch("matrix"), outputs.fetch("matrix")
     assert_equal "macos-27", outputs.fetch("runner")
-    assert_equal 90, outputs.fetch("timeout")
-    assert_equal 2, outputs.fetch("max_parallel")
     generated = action.fetch("runs").fetch("steps")
     assert_equal UpstreamBuild.rewrite(dependencies), generated.find { |step| step.fetch("name") == "Install dependencies" }
     assert_includes generated.find { |step| step.fetch("name") == "New upstream check" }.fetch("run"), "fromJSON(inputs.matrix).extra_flag"
-  end
-
-  def test_hosted_mac_limit_preserves_stricter_upstream_limits
-    source = workflow
-    strategy = source.fetch("jobs").fetch("ci").fetch("strategy")
-    strategy.delete("max-parallel")
-    assert_equal 2, UpstreamBuild.prepare(source).last.fetch("max_parallel")
-    strategy["max-parallel"] = 6
-    assert_equal 2, UpstreamBuild.prepare(source).last.fetch("max_parallel")
-    strategy["max-parallel"] = 1
-    assert_equal 1, UpstreamBuild.prepare(source).last.fetch("max_parallel")
   end
 
   def test_current_upstream_openssl_fix_is_inherited_verbatim
@@ -129,14 +116,15 @@ class PrepareUpstreamTest < Minitest::Test
     action, = UpstreamBuild.prepare(workflow_with_step_after_signature_check(bundle_check))
     packaging = action.dig("runs", "steps").find { |step| step["name"] == "Prepare build artifacts" }
     assert_includes packaging.fetch("run"), <<~'BASH'
-      bash "${GITHUB_ACTION_PATH}/notarize.sh" "${appName}.app"
+      codesign --verify --deep --strict -v "$appName.app"
       # verify the deployment target
       if ! check_bundle "$appName.app"; then
         exit 1
       fi
       # create .dmg
     BASH
-    refute_includes packaging.fetch("run"), "codesign"
+    refute_includes packaging.fetch("run"), "codesign --force --sign -"
+    assert_operator packaging.fetch("run").index("notarize.sh"), :<, packaging.fetch("run").index("check_bundle")
   end
 
   def test_signing_after_the_signature_check_is_rejected
@@ -242,6 +230,84 @@ class PrepareUpstreamTest < Minitest::Test
           assert_includes calls, "stapler validate"
         end
         assert_empty Dir.glob(File.join(dir, "notarize.*"))
+      end
+    end
+  end
+  def test_single_host_follows_new_upstream_steps_and_matrix
+    source = workflow
+    job = source.fetch("jobs").fetch("ci")
+    matrix = job.dig("strategy", "matrix")
+    matrix["libtorrent"] << matrix["libtorrent"].first.merge("version" => "2.3.9")
+    matrix["qt_version"] = ["7.0.1", "7.0.2"]
+    matrix["exclude"] = [{ "qt_version" => "7.0.1", "qbt_gui" => "GUI=OFF" }]
+    matrix["include"] = [{ "qbt_gui" => "GUI=ON", "flags" => "first" },
+                         { "qt_version" => "7.0.2", "flags" => "override" }]
+    job["runs-on"] = "macos-27"
+    job["steps"].insert(-2, { "name" => "New upstream check", "run" => "echo '${{ matrix.flags }}'" })
+    packaging = job["steps"].find { |s| s["name"] == "Prepare build artifacts" }
+    packaging["run"].sub!("# code signing", "# code signing\necho upstream-repair")
+    wrapper, action, plan, runner = SerialBuild.generate(source, "tag", "source")
+    assert_equal "macos-27", runner
+    assert_equal 12, plan.length
+    calls = wrapper.dig("runs", "steps")
+    assert_equal plan.map { |e| e["artifact"] }, calls.map { |c| c.dig("with", "artifact") }
+    rows = calls.map { |step| JSON.parse(step.dig("with", "matrix")) }
+    assert_equal 8, rows.count { |row| row["flags"] == "override" }
+    assert_equal 4, rows.count { |row| row["flags"] == "first" }
+    assert calls.all? { |step| step["if"].include?(step.dig("with", "artifact")) }
+    assert_includes action.to_s, "upstream-repair"
+    assert_includes action.to_s, "fromJSON(inputs.matrix).flags"
+    assert_includes action.to_s, "codesign --verify"
+    assert_includes action.to_s, "cmake --install build --prefix"
+    refute_includes action.to_s, "sudo cmake --install"
+    refute_equal plan.first["artifact"], SerialBuild.plan(rows, "tag", "other").first["artifact"]
+  end
+
+  def test_extra_axis_creates_distinct_packages_and_include_can_add_a_row
+    matrix = workflow.dig("jobs", "ci", "strategy", "matrix")
+    matrix["arch"] = %w[arm64 x64]
+    extra = { "arch" => "other", "libtorrent" => { "version" => "8.1.2" },
+              "qt_version" => "8.0.0", "qbt_gui" => "GUI=OFF" }
+    matrix["include"] = [extra]
+    rows = SerialBuild.expand(matrix)
+    assert_equal 13, rows.length
+    assert_equal extra, rows.last
+    assert_equal 13, SerialBuild.plan(rows, "tag", "sha").map { |e| e["directory"] }.uniq.length
+  end
+
+  def test_nested_action_inputs_do_not_need_matrix_during_post_job_cleanup
+    source = workflow
+    source.dig("jobs", "ci", "strategy", "matrix")["qt_version"] = %w[6.12.1 7.0.2]
+    outer, template, = SerialBuild.generate(source, "tag", "sha")
+    Dir.mktmpdir do |dir|
+      SerialBuild.write_actions(dir, outer, template)
+      calls = outer.dig("runs", "steps")
+      assert_equal 12, calls.map { |call| call["uses"] }.uniq.length
+      calls.each do |call|
+        row = JSON.parse(call.dig("with", "matrix"))
+        file = File.join(dir, File.basename(call["uses"]), "action.yml")
+        steps = YAML.safe_load(File.read(file), aliases: false).dig("runs", "steps")
+        qt = steps.find { |s| s["uses"].to_s.start_with?("jurplel/install-qt-action@") }
+        assert_equal row["qt_version"], qt.dig("with", "version")
+        assert_includes qt["if"], "'#{row['qt_version']}'"
+        nested = steps.select { |s| s.key?("uses") }
+        refute_includes JSON.generate(nested), "inputs.matrix"
+      end
+    end
+  end
+
+  def test_both_serial_actions_round_trip_and_have_valid_shell_syntax
+    %w[release-5.2.0 release-5.3.0 composite-smoke].each do |tag|
+      outer, inner, plan, = SerialBuild.generate(workflow(tag), tag, "source")
+      assert_equal plan.length, outer.dig("runs", "steps").length
+      [outer, inner].each do |action|
+        assert_equal action, YAML.safe_load(YAML.dump(action), aliases: false)
+        action.dig("runs", "steps").each do |step|
+          next unless step["run"]
+          script = step["run"].gsub(/\$\{\{.*?\}\}/m, "placeholder")
+          _, err, result = Open3.capture3("bash", "-n", stdin_data: script)
+          assert result.success?, err
+        end
       end
     end
   end

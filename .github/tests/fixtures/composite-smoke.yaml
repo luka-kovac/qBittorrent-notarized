@@ -7,9 +7,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        libtorrent: [{version: "test"}]
-        qbt_gui: ["GUI=ON"]
-        qt_version: ["test"]
+        libtorrent: [{version: "2.0.1"}]
+        qbt_gui: ["GUI=ON", "GUI=OFF"]
+        qt_version: ["6.8.3"]
         ruby_version: ["3.3"]
     env:
       UPSTREAM_TEST_ENV: "${{ github.workspace }}/upstream"
@@ -24,6 +24,14 @@ jobs:
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "${{ matrix.ruby_version }}"
+      - name: Install Qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: "${{ matrix.qt_version }}"
+          archives: qtbase
+          install-deps: false
+          cache: true
+          set-env: false
       - name: Verify upstream environment and matrix scope
         if: matrix.qbt_gui == 'GUI=ON'
         run: |
@@ -31,9 +39,13 @@ jobs:
           test "$UPSTREAM_MATRIX_ENV" = "GUI=ON"
           test "$CMAKE_PREFIX_PATH" = /upstream/openssl@3
           test -z "${APPLE_ID:-}"
-          test '${{ matrix.qt_version }}' = test
+          test '${{ matrix.qt_version }}' = 6.8.3
       - name: Prepare build artifacts
         run: |
+          test ! -e upload
+          test ! -e "$RUNNER_TEMP/qbt-notarized"
+          test ! -e "$QBT_PREFIX"
+          mkdir "$QBT_PREFIX"
           appName="example"
           # code signing
           codesign --force --sign - "$appName.app"
@@ -43,3 +55,14 @@ jobs:
           touch "$RUNNER_TEMP/bundle-check-passed"
           # create .dmg
           test -f "$RUNNER_TEMP/bundle-check-passed"
+          mkdir upload
+          product=qbittorrent
+          if [[ "$UPSTREAM_MATRIX_ENV" == GUI=OFF ]]; then product=qbittorrent-nox; fi
+          echo "$UPSTREAM_MATRIX_ENV" > "upload/$product.dmg"
+      - name: Upload dummy packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: "test-${{ matrix.qbt_gui }}"
+          path: upload
+          retention-days: 1
+          overwrite: true

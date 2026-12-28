@@ -53,6 +53,15 @@ class ReleaseAssetsTest(unittest.TestCase):
         self.dmg(libtorrent="2.0.16")
         self.assertEqual({"qbittorrent-5.3.0_lt2.0.15_notarized.dmg", "qbittorrent-5.3.0_lt2.0.16_notarized.dmg"}, {asset.name for asset in self.prepare()})
 
+    def test_extra_matrix_axis_has_unique_filenames(self):
+        for suffix in ("0123456789", "123456789a"):
+            directory = self.dmg().parent
+            directory.rename(directory.with_name(directory.name + "__" + suffix))
+        self.assertEqual({asset.name for asset in self.prepare()}, {
+            "qbittorrent-5.3.0_0123456789_notarized.dmg",
+            "qbittorrent-5.3.0_123456789a_notarized.dmg",
+        })
+
     def test_existing_assets_are_not_overwritten(self):
         self.dmg()
         self.destination.mkdir()
